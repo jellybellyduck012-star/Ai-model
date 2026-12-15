@@ -1,0 +1,29 @@
+name: Windows desktop build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run native inference tests
+        shell: cmd
+        run: call Build.cmd
+      - name: Upload standalone executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ai-model-Windows
+          path: build/Ai-model.exe
+          if-no-files-found: error
+      - name: Publish tested Windows executable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "desktop-" + $env:GITHUB_SHA.Substring(0, 8)
+          gh release create $tag build/Ai-model.exe --target $env:GITHUB_SHA --title "Ai-model Windows experimental build" --notes "Native Windows desktop application. Bundled original model; no external model downloads. Experimental checkpoint, not a capable general assistant." --prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
