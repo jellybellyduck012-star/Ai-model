@@ -17,6 +17,8 @@ namespace AiModel {
  }
  public sealed class NativeModel {
   public readonly int Context, Dimension, Heads, Layers, Vocabulary;
+  public readonly float[] ReferenceLogits;
+  public readonly bool QualityChecked;
   readonly Dictionary<string,float[]> weights=new Dictionary<string,float[]>();
   readonly List<byte[]> pieces=new List<byte[]>();
   readonly Dictionary<long,int> ranks=new Dictionary<long,int>();
@@ -31,6 +33,8 @@ namespace AiModel {
    Dictionary<string,object> root;
    using(var reader=new StreamReader(Resource("AiModel.Config")))root=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
    var cfg=(Dictionary<string,object>)root["config"];
+   QualityChecked=root.ContainsKey("quality_checked")&&Convert.ToBoolean(root["quality_checked"]);
+   if(root.ContainsKey("reference_logits"))ReferenceLogits=Arr(root["reference_logits"]).Select(x=>Convert.ToSingle(x)).ToArray();
    Context=Num(cfg["context"]);Dimension=Num(cfg["dim"]);Heads=Num(cfg["heads"]);Layers=Num(cfg["layers"]);Vocabulary=Num(cfg["vocab_size"]);
    if(Context<8||Dimension<1||Heads<1||Layers<1||Dimension%Heads!=0||(Dimension/Heads)%2!=0)throw new InvalidDataException("Invalid model dimensions");
    for(int i=0;i<7;i++)pieces.Add(null);
@@ -72,7 +76,7 @@ namespace AiModel {
   }
   public string Decode(IEnumerable<int> tokens){var b=new List<byte>();foreach(int t in tokens)if(t>=7&&t<pieces.Count)b.AddRange(pieces[t]);return Encoding.UTF8.GetString(b.ToArray());}
   public List<int> Prompt(IList<Message> messages){
-   int budget=Context-1;var ids=new List<int>();
+   int budget=Context-Math.Min(64,Math.Max(4,Context/2));var ids=new List<int>();
    for(int i=messages.Count-1;i>=0;i--){var m=messages[i];var part=new List<int>{m.Role=="user"?4:m.Role=="system"?3:5};part.AddRange(Encode(m.Content));part.Add(6);
     if(part.Count+ids.Count+2>budget){if(ids.Count==0){ids.Add(part[0]);ids.AddRange(part.Skip(part.Count-(budget-3)));}break;}ids.InsertRange(0,part);
    }ids.Insert(0,1);ids.Add(5);return ids;
@@ -102,11 +106,13 @@ namespace AiModel {
   public float[] Predict(IEnumerable<int> tokens,CancellationToken ct){pos=0;float[] logits=null;foreach(int t in tokens){ct.ThrowIfCancellationRequested();logits=Step(t);}if(logits==null)throw new ArgumentException("Empty context");return logits;}
   public string Generate(IList<Message> conversation,Action<string> update,CancellationToken ct){
    var seq=Prompt(conversation);var logits=Predict(seq,ct);var output=new List<int>();
-   for(int i=0;i<96;i++){ct.ThrowIfCancellationRequested();foreach(int special in new[]{0,1,3,4,5})logits[special]=float.NegativeInfinity;
+   int limit=Math.Min(96,Context-seq.Count);
+   for(int i=0;i<limit;i++){ct.ThrowIfCancellationRequested();foreach(int special in new[]{0,1,3,4,5})logits[special]=float.NegativeInfinity;
     int best=0;for(int j=1;j<logits.Length;j++)if(logits[j]>logits[best])best=j;
-    if(best==2||best==6)break;output.Add(best);update(Decode(output));
-    if(output.Count>=12&&output.Skip(output.Count-4).SequenceEqual(output.Skip(output.Count-8).Take(4)))break;
-    seq.Add(best);if(seq.Count>Context){seq=seq.Skip(seq.Count-Context).ToList();logits=Predict(seq,ct);}else logits=Step(best);
+    if(best==2||best==6)break;output.Add(best);
+    if(output.Count>=8&&output.Skip(output.Count-4).SequenceEqual(output.Skip(output.Count-8).Take(4))){output.RemoveRange(output.Count-4,4);break;}
+    string partial=Decode(output);if(!partial.EndsWith("\uFFFD"))update(partial);
+    if(i+1<limit)logits=Step(best);
    }return Decode(output).Trim();
   }
  }
